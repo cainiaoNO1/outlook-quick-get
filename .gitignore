@@ -5,6 +5,7 @@ account.txt.*
 .token_cache.json
 accounts.json
 accounts.json.tmp
+data/
 filters.json
 config.json
 service.log

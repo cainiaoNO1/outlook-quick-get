@@ -10,3 +10,5 @@ services:
       - TZ=Asia/Shanghai
       - DSH_MAIL_HOST=0.0.0.0
       - PORT=4000
+    volumes:
+      - ./data:/app/data

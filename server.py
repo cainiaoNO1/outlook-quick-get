@@ -51,6 +51,9 @@ except ImportError:  # pragma: no cover
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WWW_DIR = os.path.join(BASE_DIR, "www")
 CONFIG_FILE = os.path.join(BASE_DIR, "config.json")
+# 持久化数据统一放 data/ 目录（Docker 挂载整目录，避免单文件 bind mount 无法 os.replace）
+DATA_DIR = os.path.join(BASE_DIR, "data")
+os.makedirs(DATA_DIR, exist_ok=True)
 
 TOKEN_URL = "https://login.microsoftonline.com/common/oauth2/v2.0/token"
 GRAPH_ROOT = "https://graph.microsoft.com/v1.0"
@@ -816,7 +819,7 @@ def matches_filters(email: dict, keyword: str, sender_filter: str, filters: list
 # 预设过滤条件（持久化到 filters.json）                                 #
 # ------------------------------------------------------------------ #
 
-FILTERS_FILE = os.path.join(BASE_DIR, "filters.json")
+FILTERS_FILE = os.path.join(DATA_DIR, "filters.json")
 _filters_lock = threading.Lock()
 
 
@@ -863,7 +866,7 @@ def save_filters(items: list[dict]) -> list[dict]:
 # 账号库（明文持久化到 accounts.json）                                  #
 # ------------------------------------------------------------------ #
 
-ACCOUNTS_FILE = os.path.join(BASE_DIR, "accounts.json")
+ACCOUNTS_FILE = os.path.join(DATA_DIR, "accounts.json")
 _accounts_lock = threading.Lock()
 ACCOUNT_FIELDS = ("email", "password", "clientId", "refreshToken")
 
@@ -1420,6 +1423,53 @@ def fetch_mail(payload: dict) -> dict:
 
 
 # ------------------------------------------------------------------ #
+# 简单 GET：取最新一封邮件的正文                                        #
+# ------------------------------------------------------------------ #
+
+def get_latest_mail_text(email_addr: str, keyword: str = "", sender_filter: str = "") -> dict:
+    """按邮箱取最新一封邮件正文；优先 IMAP，失败回落 Graph。凭据从账号库补齐。"""
+    payload = {
+        "email": email_addr,
+        "limit": 1,
+        "keyword": keyword,
+        "sender": sender_filter,
+        "filters": [],
+    }
+    attempts: list[str] = []
+    for name, fn in (("imap", fetch_imap), ("graph", fetch_graph)):
+        try:
+            result = fn(dict(payload))
+        except Exception as exc:  # noqa: BLE001
+            attempts.append(f"{name}: {exc}")
+            continue
+        if result.get("success") and result.get("emails"):
+            mail = result["emails"][0]
+            return {
+                "success": True,
+                "email": email_addr,
+                "protocol": name,
+                "subject": mail.get("subject", ""),
+                "from": mail.get("from", ""),
+                "fromName": mail.get("fromName", ""),
+                "date": mail.get("date", ""),
+                "folder": mail.get("folder", ""),
+                "codes": mail.get("codes", []),
+                "links": mail.get("links", []),
+                "text": mail.get("bodyText", ""),
+                "preview": mail.get("bodyPreview", ""),
+                "errors": attempts,
+            }
+        attempts.append(f"{name}: {result.get('error') or '无邮件'}")
+    return {
+        "success": False,
+        "email": email_addr,
+        "error": "；".join(attempts[:3]) or "未获取到邮件",
+        "text": "",
+        "errors": attempts,
+    }
+
+
+# ------------------------------------------------------------------ #
 # HTTP 服务                                                            #
 # ------------------------------------------------------------------ #
 
@@ -1488,6 +1538,29 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/filters":
             with _filters_lock:
                 self._send_json({"success": True, "filters": load_filters()})
+            return
+        if path == "/getEmail":
+            query = urllib.parse.parse_qs(parsed.query)
+            email_addr = (query.get("email") or [""])[0].strip()
+            fmt = (query.get("format") or ["json"])[0].strip().lower()
+            if not email_addr or "@" not in email_addr:
+                self._send_json({"success": False, "error": "缺少 email 参数"}, 400)
+                return
+            try:
+                result = get_latest_mail_text(email_addr)
+            except Exception as exc:  # noqa: BLE001
+                log(f"[error] /getEmail: {exc!r}")
+                result = {"success": False, "email": email_addr, "error": f"服务内部错误: {exc}"}
+            if fmt == "text":
+                body = result.get("text", "").encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self._send_json(result, 200 if result.get("success") else 404)
             return
         if path.startswith("/api/"):
             self._send_json({"success": False, "error": "未知接口"}, 404)
