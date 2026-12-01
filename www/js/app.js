@@ -1790,12 +1790,37 @@ function isValidQuickEmail(email) {
   return /^[a-z0-9.!#$%&'*+\/=?^_`{}~-]+@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i.test(email);
 }
 
+/**
+ * 页面加载时把浏览器本地已有令牌补齐到后台账号库。
+ * 后台缺令牌会让 getEmail 和快捷取件都报 MISSING_REFRESH_TOKEN。
+ */
+async function syncLocalAccountsToBackend() {
+  try {
+    const flagKey = 'oqg-backend-sync-at';
+    const now = Date.now();
+    if (now - Number(sessionStorage.getItem(flagKey) || 0) < 60 * 1000) return;
+    const local = getAccounts().filter(a => a.email && a.refreshToken);
+    if (!local.length) return;
+    const emails = local.map(a => a.email);
+    const resp = await secureApiFetch('/api/accounts/get', { emails });
+    const data = await parseApiResponse(resp);
+    const backend = (data && data.accounts) || {};
+    const missing = local.filter(a => !backend[String(a.email).toLowerCase()]);
+    sessionStorage.setItem(flagKey, String(now));
+    if (!missing.length) return;
+    await saveImportedAccountsToBackend(missing);
+  } catch (err) {
+    console.warn('[outlook-get] 本地令牌同步后台失败', err);
+  }
+}
+
 // ==================== 事件绑定 ====================
 
 document.addEventListener('DOMContentLoaded', () => {
   initializeTokenRefreshExportDialog();
   initializeProviderSwitcher();
   initializeFilters();
+  void syncLocalAccountsToBackend();
   // 另一标签页刷新成功后同步标记；定时更新剩余冷却时间。
   window.addEventListener('storage', event => {
     if (event.key === accountStorageKey()) renderAccountList();
