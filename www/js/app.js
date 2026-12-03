@@ -899,7 +899,8 @@ async function fetchEmails(accounts, options = {}) {
 
     // 任一协议先成功就先把邮件渲染出来，不让慢的那个协议拖住整批结果
     const appendResultImmediately = (result) => {
-      if (!result || !Array.isArray(result.emails) || !result.emails.length) return;
+      if (!result) return result;
+      if (!Array.isArray(result.emails) || !result.emails.length) return result;
       result.emails.forEach(email => {
         email._account = account.email;
         email._accountIndex = i;
@@ -916,6 +917,7 @@ async function fetchEmails(accounts, options = {}) {
         completedAccounts: i,
         isFetching: true,
       });
+      return result;
     };
 
     const promises = [];
@@ -1001,7 +1003,7 @@ async function fetchEmails(accounts, options = {}) {
       );
     }
 
-    const results = await Promise.all(promises);
+    const results = (await Promise.all(promises)).filter(Boolean);
     const accountErrors = results.map(result => result._error).filter(Boolean);
     const accountSucceeded = results.some(result => result.success === true);
 
@@ -1277,6 +1279,9 @@ async function parseApiResponse(response) {
   } catch {
     data = { success: false, error: text || `HTTP ${response.status}` };
   }
+  if (!data || typeof data !== 'object') {
+    data = { success: false, error: text || `HTTP ${response.status}` };
+  }
 
   if (!response.ok && data.success !== false) {
     data.success = false;
@@ -1487,7 +1492,8 @@ function renderEmailCard(email, index) {
 }
 
 function renderFetchIssues(errors) {
-  _providerStates[_activeProvider].errors = errors || [];
+  errors = (errors || []).filter(Boolean);
+  _providerStates[_activeProvider].errors = errors;
   const issuesEl = document.getElementById('fetchIssues');
   if (!issuesEl) return;
 
